@@ -6,105 +6,103 @@ using System.Text;
 
 namespace LibSidWiz.Triggers
 {
+    /// <summary>
+    /// This trigger algorithm looks for the point where the signal is most similar to the trigger point chosen in the previous frame,
+    /// i.e. the point where the autocorrelation is highest. This is a good point to trigger on,
+    /// as it is likely to be a stable point in the waveform.
+    /// If there are multiple points that match in the same frame, we pick the one closest to the centre.
+    /// </summary>
     // ReSharper disable once UnusedType.Global
+    // ReSharper disable once UnusedMember.Global
     internal class AutoCorrelationTrigger: ITriggerAlgorithm
     {
-        private float[] _normalDistribution;
-
         public int GetTriggerPoint(Channel channel, int startIndex, int endIndex, int previousIndex)
         {
-            var width = endIndex - startIndex;
-            if (_normalDistribution == null || _normalDistribution.Length != width)
+            // If we don't have a previous trigger, we can't correlate
+            if (previousIndex < 0)
             {
-                _normalDistribution = new float[width];
-                // Generate distribution
-                // We fit 2 standard deviations to the width 
-                double variance = width * width / 16.0;
-                double mu = width / 2.0;
-                var scale = Math.Sqrt(2 * Math.PI * variance);
-                for (int i = 0; i < width; ++i)
+                return (startIndex + endIndex) / 2;
+            }
+
+            // Ensure there is something to search
+            int range = endIndex - startIndex;
+            if (range <= 4)
+            {
+                return (startIndex + endIndex) / 2;
+            }
+
+            // Window length used for correlation. Keep it bounded for performance.
+            int windowLength = Math.Min(256, range);
+
+            // We will only compare positions that can fit the full window inside the search range
+            int maxStart = endIndex - windowLength;
+
+            double bestCorr = double.MinValue;
+            int bestOffset = -1;
+            int centre = (startIndex + endIndex) / 2;
+
+            // Precompute the energy of the reference window starting at previousIndex
+            double refEnergy = 0.0;
+            for (int k = 0; k < windowLength; ++k)
+            {
+                var s = channel.GetSample(previousIndex + k);
+                refEnergy += s * s;
+            }
+
+            if (refEnergy <= 0.0)
+            {
+                // Nothing to match against
+                return (startIndex + endIndex) / 2;
+            }
+
+            // For each candidate start in the frame
+            for (int i = startIndex; i <= maxStart; ++i)
+            {
+                double sumXY = 0.0;
+                double sumY2 = 0.0;
+
+                for (int k = 0; k < windowLength; ++k)
                 {
-                    _normalDistribution[i] = (float) (Math.Exp(-(i - mu) * (i - mu) / (2 * variance)) / scale);
-                }
-            }
-
-            var maxCorrelation = double.MinValue;
-            var bestOffset = startIndex;
-            var previousStart = previousIndex - width / 2;
-            // We compute the correlation between the previous window and each possible offset in the new one,
-            // weighted by a normal distribution so we prefer ones near the middle.
-            // The correlation is defined as
-            // sum((x - mean(x)) * (y - mean(y)) / sqrt(sum(pow(x - mean(x), 2)) * sum(pow(y - mean(y), 2)))
-            // where x and y are the samples in each series. Since the reference is fixed, we can compute it once.
-            float sumY = 0;
-            float sumX = 0;
-            for (int i = 0; i < width; ++i)
-            {
-                sumY += channel.GetSample(previousStart + i);
-                sumX += channel.GetSample(startIndex + i);
-            }
-            var meanY = sumY / width;
-            float sumSquaredYDiff = 0;
-            for (int i = 0; i < width; ++i)
-            {
-                var y = channel.GetSample(previousStart + i);
-                var yDiff = y - meanY;
-                sumSquaredYDiff += yDiff * yDiff;
-            }
-
-            // ReSharper disable once CompareOfFloatsByEqualityOperator
-            if (sumSquaredYDiff == 0.0f)
-            {
-                // No point continuing - we return the middle of the data
-                return startIndex + width / 2;
-            }
-
-            var correlations = new double[width];
-            for (int trialOffset = 0; trialOffset < width; ++trialOffset)
-            {
-                // We compute mean(x) as we go
-                var meanX = sumX / width;
-                // ...by amending the moving sum. This will accumulate floating point error but it's not significant.
-                sumX -= channel.GetSample(startIndex + trialOffset);
-                sumX += channel.GetSample(startIndex + trialOffset + width);
-
-                // sum((x - mean(x)) * (y - mean(y)) / sqrt(sum(pow(x - mean(x), 2)) * sum(pow(y - mean(y), 2)))
-                float sumTop = 0;
-                float sumSquaredXDiff = 0;
-                for (int i = 0; i < width; ++i)
-                {
-                    var x = channel.GetSample(startIndex + trialOffset + i);
-                    var y = channel.GetSample(previousStart + i);
-                    sumTop += (x - meanX) * (y - meanY);
-                    sumSquaredXDiff += (x - meanX) * (x - meanX);
+                    var a = channel.GetSample(previousIndex + k);
+                    var b = channel.GetSample(i + k);
+                    sumXY += a * b;
+                    sumY2 += b * b;
                 }
 
-                var correlation = sumTop / Math.Sqrt(sumSquaredXDiff * sumSquaredYDiff);
-
-                // We then weight by our normal distribution so we will prefer points near the middle.
-                correlation *= _normalDistribution[trialOffset];
-
-                // debug
-                correlations[trialOffset] = correlation;
-
-                if (correlation > maxCorrelation)
+                if (sumY2 <= 0.0)
                 {
-                    maxCorrelation = correlation;
-                    bestOffset = trialOffset;
+                    continue;
+                }
+
+                double corr = sumXY / Math.Sqrt(refEnergy * sumY2);
+
+                // Prefer larger correlation; on tie prefer candidate closer to centre
+                if (corr > bestCorr + 1e-12)
+                {
+                    bestCorr = corr;
+                    bestOffset = i;
+                }
+                else if (Math.Abs(corr - bestCorr) <= 1e-12 && bestOffset >= 0)
+                {
+                    if (Math.Abs(i - centre) < Math.Abs(bestOffset - centre))
+                    {
+                        bestOffset = i;
+                    }
                 }
             }
 
 #if DEBUG
-            Debug.WriteLine($"Autocorrelation: between {startIndex} and {endIndex}, max = {maxCorrelation}, offset = {bestOffset} ({(float)(bestOffset - startIndex)/(endIndex - startIndex):P})");
-
-            var sb = new StringBuilder();
-            for (int i = 0; i < width; ++i)
+            try
             {
-                sb.AppendLine($"{channel.GetSample(previousStart + i)}\t{channel.GetSample(startIndex + i)}\t{correlations[i]}");
+                Debug.WriteLine($"AutoCorrelation: bestCorr={bestCorr}, bestOffset={bestOffset}");
+            }
+            catch
+            {
+                // ignored in release if Debug isn't available
             }
 #endif
 
-            return startIndex + bestOffset;
+            return bestOffset;
         }
     }
 }
