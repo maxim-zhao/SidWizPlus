@@ -638,6 +638,10 @@ namespace SidWizPlusGUI
         private Channel GetClickedChannel(int clickX, int clickY)
         {
             // Determine which channel was clicked
+            if (Preview.Image == null)
+            {
+                return null;
+            }
             // This is tricky because the preview is scaling the image to fit, but we don't know the details
             // So we need to map the click into the image space
             // First we map the click to the preview space in the range 0..1 in each dimension
