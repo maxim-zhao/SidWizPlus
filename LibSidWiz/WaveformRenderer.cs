@@ -94,30 +94,74 @@ namespace LibSidWiz
                 // 3. When a frame has all the channels' trigger points, draw it
                 // 4. Call the callback in strict frame order
                 // #3 is the slowest part, but we'd like to somewhat parallelize parts 1-2 as well.
-                // So we do that in a parallel for, in a task, emitting into a queue...
-                var queue = new BlockingCollection<FrameInfo>(numThreads);
-                // Initialise the "previous trigger points"
-                var frameSamples = SamplingRate / FramesPerSecond;
-                var triggerPoints = new int[_channels.Count];
-                for (int channelIndex = 0; channelIndex < _channels.Count; ++channelIndex)
+                // So we do that in parallel, in a task, emitting into a here...
+                var pendingFrameInfos = new ConcurrentDictionary<int, FrameInfo>();
+                // The limit here ensures the queue blocks producers
+                var queue = new BlockingCollection<FrameInfo>(numThreads * 2);
+                var numChannelsWithData = _channels.Count(x => x.HasData);
+                if (numChannelsWithData > 0)
                 {
-                    triggerPoints[channelIndex] =
-                        (int)((long)startFrame * SamplingRate / FramesPerSecond) - frameSamples;
-                }
-
-                Task.Factory.StartNew(() =>
-                {
-                    for (var frameIndex = startFrame; frameIndex <= endFrame; ++frameIndex)
+                    var triggerPointGenerationTasks = new List<Task>();
+                    for (int channelIndex = 0; channelIndex < _channels.Count; ++channelIndex)
                     {
-                        var info = GetFrameInfo(frameIndex, frameSamples, triggerPoints);
+                        var channel = _channels[channelIndex];
+                        // If the channel doesn't have data, then do nothing
+                        if (!channel.HasData)
+                        {
+                            continue;
+                        }
 
-                        // Add to the queue (may block)
-                        queue.Add(info);
+                        var thisChannelIndex = channelIndex;
+                        triggerPointGenerationTasks.Add(Task.Factory.StartNew(() =>
+                        {
+                            while (channel.Loading)
+                            {
+                                Task.Delay(TimeSpan.FromMilliseconds(100));
+                            }
+                            // Initial "previous trigger point" is unknown
+                            var triggerPoint = -1;
+                            // For each frame...
+                            for (var frameIndex = startFrame; frameIndex < endFrame; ++frameIndex)
+                            {
+                                // Get or create the info for this frame
+                                var frameStart = frameIndex * SamplingRate / FramesPerSecond;
+                                var frameEnd = (frameIndex + 1) * SamplingRate / FramesPerSecond;
+                                var frameSamples = frameEnd - frameStart;
+                                var frameInfo = pendingFrameInfos.GetOrAdd(frameIndex,
+                                    new FrameInfo { FrameIndex = frameIndex });
+
+                                // Compute the trigger point, and store it for the next iteration
+                                triggerPoint = channel.GetTriggerPoint(
+                                    frameStart,
+                                    frameSamples,
+                                    triggerPoint);
+
+                                frameInfo.ChannelTriggerPoints[thisChannelIndex] = triggerPoint;
+
+                                // If the frame is "done" then we can emit it to the queue for rendering
+                                if (frameInfo.ChannelTriggerPoints.Count == numChannelsWithData)
+                                {
+                                    // ReSharper disable once AccessToDisposedClosure
+                                    queue.Add(frameInfo);
+                                    pendingFrameInfos.TryRemove(frameIndex, out _);
+                                }
+                            }
+                        }));
                     }
 
-                    // Signal that this phase is done
+                    // Complete the queue when all tasks are done
+                    Task.WhenAll(triggerPointGenerationTasks).ContinueWith(_ => queue.CompleteAdding());
+                }
+                else
+                {
+                    // Add dummies for all frames
+                    for (var frameIndex = startFrame; frameIndex < endFrame; ++frameIndex)
+                    {
+                        queue.Add(new FrameInfo{FrameIndex = frameIndex});
+                    }
+
                     queue.CompleteAdding();
-                });
+                }
 
                 // Then we want to make a bunch of objects to consume from the queue, as it is filled up, in parallel.
                 // These are tricky because they will want to emit bitmaps, which need to be passed to the renderers in order.
@@ -258,43 +302,10 @@ namespace LibSidWiz
                 pinnedArray.Free();
             }
         }
-
-        private FrameInfo GetFrameInfo(int frameIndex, int frameSamples, int[] triggerPoints)
-        {
-            // Compute the start of the sample window
-            int frameIndexSamples = (int)((long)frameIndex * SamplingRate / FramesPerSecond);
-            var info = new FrameInfo
-            {
-                FrameIndex = frameIndex,
-                ChannelTriggerPoints = Enumerable.Repeat(frameIndexSamples, _channels.Count).ToList()
-            };
-            // For each channel...
-            for (int channelIndex = 0; channelIndex < _channels.Count; ++channelIndex)
-            {
-                var channel = _channels[channelIndex];
-                if (channel.IsEmpty ||
-                    !string.IsNullOrEmpty(channel.ErrorMessage) ||
-                    channel.Loading ||
-                    channel.IsSilent)
-                {
-                    // No trigger to find
-                    continue;
-                }
-
-                // Compute the "trigger point". This will be the centre of our rendering.
-                var triggerPoint = channel.GetTriggerPoint(frameIndexSamples, frameSamples,
-                    triggerPoints[channelIndex]);
-                info.ChannelTriggerPoints[channelIndex] = triggerPoint;
-                triggerPoints[channelIndex] = triggerPoint;
-            }
-
-            return info;
-        }
-
         private class FrameInfo
         {
             public int FrameIndex { get; set; }
-            public List<int> ChannelTriggerPoints { get; set; }
+            public ConcurrentDictionary<int, int> ChannelTriggerPoints { get; } = new();
             public SKImage Bitmap { get; set; }
             public byte[] RawData { get; set; }
             public AutoResetEvent BitmapConsumed { get; } = new(false);

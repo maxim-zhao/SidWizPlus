@@ -18,50 +18,51 @@ namespace LibSidWiz.Triggers
     {
         public int GetTriggerPoint(Channel channel, int startIndex, int endIndex, int previousIndex)
         {
+            var centre = (startIndex + endIndex) / 2;
+
             // If we don't have a previous trigger, we can't correlate
             if (previousIndex < 0)
             {
-                return (startIndex + endIndex) / 2;
+                return centre;
             }
 
             // Ensure there is something to search
-            int range = endIndex - startIndex;
+            var range = endIndex - startIndex;
             if (range <= 4)
             {
-                return (startIndex + endIndex) / 2;
+                return centre;
             }
 
             // Window length used for correlation. Keep it bounded for performance.
-            int windowLength = Math.Min(256, range);
+            var windowLength = Math.Min(256, range);
 
             // We will only compare positions that can fit the full window inside the search range
-            int maxStart = endIndex - windowLength;
+            var maxStart = endIndex - windowLength;
 
-            double bestCorr = double.MinValue;
-            int bestOffset = -1;
-            int centre = (startIndex + endIndex) / 2;
+            var bestCorrelation = double.MinValue;
+            var bestOffset = -1;
 
             // Precompute the energy of the reference window starting at previousIndex
-            double refEnergy = 0.0;
-            for (int k = 0; k < windowLength; ++k)
+            var referenceWindowEnergy = 0.0;
+            for (var k = 0; k < windowLength; ++k)
             {
                 var s = channel.GetSample(previousIndex + k);
-                refEnergy += s * s;
+                referenceWindowEnergy += s * s;
             }
 
-            if (refEnergy <= 0.0)
+            if (referenceWindowEnergy <= 0.0)
             {
                 // Nothing to match against
-                return (startIndex + endIndex) / 2;
+                return centre;
             }
 
             // For each candidate start in the frame
-            for (int i = startIndex; i <= maxStart; ++i)
+            for (var i = startIndex; i <= maxStart; ++i)
             {
-                double sumXY = 0.0;
-                double sumY2 = 0.0;
+                var sumXY = 0.0;
+                var sumY2 = 0.0;
 
-                for (int k = 0; k < windowLength; ++k)
+                for (var k = 0; k < windowLength; ++k)
                 {
                     var a = channel.GetSample(previousIndex + k);
                     var b = channel.GetSample(i + k);
@@ -74,15 +75,15 @@ namespace LibSidWiz.Triggers
                     continue;
                 }
 
-                double corr = sumXY / Math.Sqrt(refEnergy * sumY2);
+                var corr = sumXY / Math.Sqrt(referenceWindowEnergy * sumY2);
 
                 // Prefer larger correlation; on tie prefer candidate closer to centre
-                if (corr > bestCorr + 1e-12)
+                if (corr > bestCorrelation + 1e-12)
                 {
-                    bestCorr = corr;
+                    bestCorrelation = corr;
                     bestOffset = i;
                 }
-                else if (Math.Abs(corr - bestCorr) <= 1e-12 && bestOffset >= 0)
+                else if (Math.Abs(corr - bestCorrelation) <= 1e-12 && bestOffset >= 0)
                 {
                     if (Math.Abs(i - centre) < Math.Abs(bestOffset - centre))
                     {
@@ -90,17 +91,6 @@ namespace LibSidWiz.Triggers
                     }
                 }
             }
-
-#if DEBUG
-            try
-            {
-                Debug.WriteLine($"AutoCorrelation: bestCorr={bestCorr}, bestOffset={bestOffset}");
-            }
-            catch
-            {
-                // ignored in release if Debug isn't available
-            }
-#endif
 
             return bestOffset;
         }

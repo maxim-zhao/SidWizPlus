@@ -590,6 +590,14 @@ namespace LibSidWiz
         [JsonIgnore]
         internal Rectangle Bounds { get; set; }
 
+        // True when we expect to have data to look at
+        [Browsable(false)]
+        [JsonIgnore]
+        public bool HasData =>
+            !IsEmpty &&
+            string.IsNullOrEmpty(ErrorMessage) &&
+            !IsSilent;
+
         internal float GetSample(int sampleIndex, bool forTrigger = true)
         {
             var source = forTrigger ? _samplesForTrigger : _samples;
