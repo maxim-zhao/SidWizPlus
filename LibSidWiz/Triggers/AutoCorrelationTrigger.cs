@@ -16,6 +16,20 @@ namespace LibSidWiz.Triggers
     // ReSharper disable once UnusedMember.Global
     internal class AutoCorrelationTrigger: ITriggerAlgorithm
     {
+        private bool IsZeroCrossing(Channel channel, int index)
+        {
+            if (index <= 0)
+            {
+                return false;
+            }
+
+            var prev = channel.GetSample(index - 1);
+            var curr = channel.GetSample(index);
+
+            // Check if sign changes between previous and current sample
+            return (prev < 0 && curr >= 0) || (prev > 0 && curr <= 0);
+        }
+
         public int GetTriggerPoint(Channel channel, int startIndex, int endIndex, int previousIndex)
         {
             var centre = (startIndex + endIndex) / 2;
@@ -41,6 +55,7 @@ namespace LibSidWiz.Triggers
 
             var bestCorrelation = double.MinValue;
             var bestOffset = -1;
+            var bestAtZeroCrossing = false;
 
             // Precompute the energy of the reference window starting at previousIndex
             var referenceWindowEnergy = 0.0;
@@ -76,18 +91,31 @@ namespace LibSidWiz.Triggers
                 }
 
                 var corr = sumXY / Math.Sqrt(referenceWindowEnergy * sumY2);
+                var isZeroCrossing = IsZeroCrossing(channel, i);
 
-                // Prefer larger correlation; on tie prefer candidate closer to centre
-                if (corr > bestCorrelation + 1e-12)
+                // Prefer zero crossing matches; within same zero crossing status, prefer larger correlation
+                if (isZeroCrossing && !bestAtZeroCrossing)
                 {
+                    // Prefer zero crossing over non-zero crossing
                     bestCorrelation = corr;
                     bestOffset = i;
+                    bestAtZeroCrossing = true;
                 }
-                else if (Math.Abs(corr - bestCorrelation) <= 1e-12 && bestOffset >= 0)
+                else if (isZeroCrossing == bestAtZeroCrossing)
                 {
-                    if (Math.Abs(i - centre) < Math.Abs(bestOffset - centre))
+                    // Same zero crossing status; prefer larger correlation
+                    if (corr > bestCorrelation + 1e-12)
                     {
+                        bestCorrelation = corr;
                         bestOffset = i;
+                    }
+                    else if (Math.Abs(corr - bestCorrelation) <= 1e-12 && bestOffset >= 0)
+                    {
+                        // On correlation tie, prefer candidate closer to centre
+                        if (Math.Abs(i - centre) < Math.Abs(bestOffset - centre))
+                        {
+                            bestOffset = i;
+                        }
                     }
                 }
             }
