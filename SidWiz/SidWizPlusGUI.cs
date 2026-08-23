@@ -440,6 +440,15 @@ namespace SidWizPlusGUI
                     }
                 }
 
+                // Check if it's on the path
+                var fullPath = Path.GetFullPath(filename);
+                if (File.Exists(fullPath))
+                {
+                    saveToSettings(fullPath);
+                    SaveProgramSettings();
+                    return;
+                }
+
                 // Else browse for it
                 using var ofd = new OpenFileDialog();
                 ofd.Title = $"Please locate {filename}";
@@ -930,7 +939,7 @@ namespace SidWizPlusGUI
                         return;
                     }
 
-                    _form.Text = $"SidWizPlusGUI - {fractionComplete:P} of {length} @ {fps:F}fps, ETA {eta:g}";
+                    _form.Text = $"SidWizPlusGUI - {fractionComplete:P} of {length:g} @ {fps:F0}fps, ETA {eta:g}";
                 }));
             }
         }

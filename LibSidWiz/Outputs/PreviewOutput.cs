@@ -47,7 +47,7 @@ namespace LibSidWiz.Outputs
                     {
                         return;
                     }
-                    _form.toolStripStatusLabel2.Text = $"{fractionComplete:P} of {length} @ {fps:F}fps, ETA {eta:g}";
+                    _form.toolStripStatusLabel2.Text = $"{fractionComplete:P} of {length:g} @ {fps:F0}fps, ETA {eta:g}";
                     TaskbarManager.Instance.SetProgressState(TaskbarProgressBarState.Normal, _form.Handle);
                     TaskbarManager.Instance.SetProgressValue((int)(fractionComplete * 100), 100, _form.Handle);
                 }));
