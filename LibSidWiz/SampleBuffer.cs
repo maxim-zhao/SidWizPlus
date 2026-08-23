@@ -96,8 +96,8 @@ namespace LibSidWiz
                         return value;
                     }
 
-                    // If we are asked for sample 0, reset the buffers
-                    if (index == 0)
+                    // If we are asked to go far backwards, reset the buffers
+                    if (index < Math.Min(_chunk1.Offset, _chunk2.Offset))
                     {
                         _chunk1.Offset = _chunk1.End = _chunk2.Offset = _chunk2.End = -1;
                     }
