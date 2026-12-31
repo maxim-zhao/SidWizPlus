@@ -208,6 +208,8 @@ namespace LibSidWiz
                 args.Append($" {_extraOptions}");
             }
 
+            Console.WriteLine($"Starting MultiDumper: {_multiDumperPath} {args}");
+
             _processWrapper = new ProcessWrapper(
                 _multiDumperPath,
                 args.ToString(),
